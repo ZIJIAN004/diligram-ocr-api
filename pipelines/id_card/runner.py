@@ -62,11 +62,9 @@ class IdCardPipeline:
         return image_bytes, mime_type
 
     def _target_url(self, speed_tier: str) -> str:
-        return (
-            self.settings.id_card_vllm_fast_url
-            if speed_tier == "fast"
-            else self.settings.id_card_vllm_url
-        )
+        if speed_tier == "fast" and self.settings.id_card_vllm_fast_url:
+            return self.settings.id_card_vllm_fast_url
+        return self.settings.id_card_vllm_url
 
     async def run_sync(self, req: OCRRequest) -> OCRResult:
         if self.settings.mock_mode:

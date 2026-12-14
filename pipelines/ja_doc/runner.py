@@ -8,6 +8,7 @@ import logging
 import sys
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -64,8 +65,9 @@ def inspect_and_slice_pdf(
 
 
 class JaDocPipeline:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, executor: ThreadPoolExecutor | None = None) -> None:
         self.settings = settings
+        self._executor = executor
         self._sdk = None
         self._sdk_lock = threading.Lock()
         self._shared_resources: dict[str, Any] | None = None
@@ -95,11 +97,9 @@ class JaDocPipeline:
             return self._sdk
 
     def _target_url(self, speed_tier: str) -> str:
-        return (
-            self.settings.ja_doc_vllm_fast_url
-            if speed_tier == "fast"
-            else self.settings.ja_doc_vllm_url
-        )
+        if speed_tier == "fast" and self.settings.ja_doc_vllm_fast_url:
+            return self.settings.ja_doc_vllm_fast_url
+        return self.settings.ja_doc_vllm_url
 
     def _build_sdk_cfg(self, input_path: Path, run_dir: Path, speed_tier: str) -> dict[str, Any]:
         sdk = self._ensure_sdk()
@@ -251,8 +251,10 @@ class JaDocPipeline:
             finally:
                 loop.call_soon_threadsafe(queue.put_nowait, None)
 
-        thread = threading.Thread(target=_worker, daemon=True)
-        thread.start()
+        if self._executor is not None:
+            loop.run_in_executor(self._executor, _worker)
+        else:
+            threading.Thread(target=_worker, daemon=True).start()
 
         while True:
             item = await queue.get()

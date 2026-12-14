@@ -203,3 +203,78 @@ def test_list_models(client: TestClient):
     assert resp.status_code == 200
     ids = {m["id"] for m in resp.json()["data"]}
     assert ids == {MODEL_ID_CARD, MODEL_JA_DOC}
+
+
+def test_priority_scheduler_fast_preempts_standard_and_429():
+    import asyncio
+    from scheduler import PriorityScheduler
+    from schemas import APIError
+
+    async def _run():
+        sched = PriorityScheduler(max_concurrency=1, max_queue_size=2, worker_threads=2)
+        order: list[str] = []
+        release_first = asyncio.Event()
+
+        async def first_task():
+            async with sched.slot(MODEL_ID_CARD, "standard"):
+                order.append("first")
+                await release_first.wait()
+
+        async def queued_task(name: str, tier: str):
+            async with sched.slot(MODEL_ID_CARD, tier):
+                order.append(name)
+
+        t1 = asyncio.create_task(first_task())
+        await asyncio.sleep(0.01)
+        t_std = asyncio.create_task(queued_task("std_queued", "standard"))
+        await asyncio.sleep(0.01)
+        t_fast = asyncio.create_task(queued_task("fast_queued", "fast"))
+        await asyncio.sleep(0.01)
+
+        # 队列已满（max_queue_size=2），再来第 3 个排队请求应立刻抛 429
+        with pytest.raises(APIError) as exc_info:
+            await sched._pool(MODEL_ID_CARD).acquire("standard")
+        assert exc_info.value.status_code == 429
+        assert exc_info.value.code == "rate_limited"
+
+        release_first.set()
+        await asyncio.gather(t1, t_std, t_fast)
+        assert order == ["first", "fast_queued", "std_queued"]
+        sched.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_billing_event_records_speed_tier_and_tokens(client: TestClient, caplog):
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="diligram.billing"):
+        resp = client.post(
+            "/chat/completions",
+            headers={"Authorization": f"Bearer {_API_KEY}"},
+            json={
+                "model": MODEL_ID_CARD,
+                "speed_tier": "fast",
+                "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_FAKE_IMG_B64}"}}]}],
+            },
+        )
+    assert resp.status_code == 200
+    # billing_logger.propagate=False，直接验证 record_billing_event 格式
+    from billing import hash_api_key, record_billing_event
+    from schemas import Usage
+
+    ev = record_billing_event(
+        request_id="req_test",
+        api_key_id=hash_api_key(_API_KEY),
+        protocol="openai",
+        model=MODEL_ID_CARD,
+        speed_tier="fast",
+        is_pdf=False,
+        stream=False,
+        usage=Usage(prompt_tokens=412, completion_tokens=138),
+        latency_ms=215.4,
+    )
+    assert ev["speed_tier"] == "fast"
+    assert ev["total_tokens"] == 550
+    assert ev["api_key_id"] != _API_KEY
+
