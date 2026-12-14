@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Secrets & local config
+.env
+.env.local
+*.pem
+*.key
+
+# Model weights & checkpoints (keep weights on local disk, never commit)
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.gguf
+models/
+weights/
+checkpoints/
+runs/
+logs/
+*.log
